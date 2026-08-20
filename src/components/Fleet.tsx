@@ -6,9 +6,11 @@ import { getAirport, airportOffersFuel } from '../data/airports'
 import { simCapacityL, GALLONS_TO_LITRES, nearestAirport } from '../game/flightlog'
 import { distanceNm } from '../game/geo'
 import { money, FUEL_LABEL } from '../game/format'
+import { loadSummary } from '../game/payload'
 import type { OwnedAircraft, GeoPos } from '../game/types'
 import { RepositionModal } from './RepositionModal'
 import { RefuelModal } from './RefuelModal'
+import { AircraftLoad } from './AircraftLoad'
 
 function conditionColor(c: number): string {
   if (c >= 70) return 'var(--green)'
@@ -55,6 +57,15 @@ function AircraftCard({
   const toFull = Math.max(0, Math.round(capacityL - ac.fuelL))
   const fuelPct = capacityL > 0 ? Math.min(100, (shownFuelL / capacityL) * 100) : 0
   const inFlight = session.aircraftId === ac.id && session.phase === 'SIM_ACTIVE'
+  // `isMatched ? sample : null` is the whole sim gate — loadSummary treats a
+  // null sample as "load unknown" and falls back to game-truth fuel.
+  const summary = loadSummary({
+    aircraft: ac,
+    spec,
+    accepted: game.acceptedMissions,
+    armed: game.armedMissions,
+    sample: isMatched ? sample : null,
+  })
 
   return (
     <div className="card">
@@ -85,6 +96,8 @@ function AircraftCard({
         <div className="spread tiny muted"><span>Fuel ({FUEL_LABEL[spec.fuelType]}){liveFuelL !== null ? ' · LIVE' : ''}</span><span>{shownFuelL.toFixed(0)} / {capacityL.toFixed(0)} L</span></div>
         <div className="meter"><span style={{ width: `${fuelPct}%`, background: 'var(--blue, #5aa9e0)' }} /></div>
       </div>
+
+      <AircraftLoad summary={summary} offField={Boolean(ac.offField)} locationIcao={ac.locationIcao} />
 
       <div className="actions">
         <button
