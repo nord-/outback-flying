@@ -2,7 +2,7 @@
 // what the simulator says actually is, and how a short load is paid. Same
 // contract as fields.ts and flightlog.ts — no React, no I/O, no store access.
 
-import type { Mission } from './types'
+import type { AircraftSpec, ArmedMission, FuelType, Mission, OwnedAircraft } from './types'
 import type { SimSample } from '../sim/types'
 
 /** Weight booked for one passenger/patient seat, kg. Deliberately one flat
@@ -15,6 +15,234 @@ export const PAYLOAD_TOLERANCE_KG = 2
 
 /** Reputation cost of arriving with less than the mission asked for. */
 export const UNDERLOAD_REP_PENALTY = 2
+
+const round2 = (n: number): number => Math.round(n * 100) / 100
+
+/** Fuel density, kg per litre. Nominal figures at 15 °C — the game models
+ *  neither temperature nor density altitude, the same stance aircraft.ts takes.
+ *  Cross-checked in data/aircraft.test.ts against CubCrafters' published XCub
+ *  full-fuel payload. */
+export const FUEL_KG_PER_L: Record<FuelType, number> = { AVGAS: 0.72, JETA: 0.8 }
+
+/**
+ * The fuel's weight and where the figure came from: the sim's `fuelKg` when a
+ * sample is present and that figure is usable, otherwise derived from the
+ * game-truth litres.
+ *
+ * The usability check is deliberately this function's own and NOT `loadedKg`'s:
+ * a nonsense payload-station weight must make the LOAD unknown without also
+ * discarding a perfectly good fuel reading.
+ */
+export function fuelWeightKg(
+  spec: AircraftSpec,
+  fuelL: number,
+  sample: SimSample | null
+): { kg: number; measured: boolean } {
+  if (sample && Number.isFinite(sample.fuelKg) && sample.fuelKg >= 0) {
+    return { kg: round2(sample.fuelKg), measured: true }
+  }
+  const litres = Number.isFinite(fuelL) ? Math.max(0, fuelL) : 0
+  return { kg: round2(litres * FUEL_KG_PER_L[spec.fuelType]), measured: false }
+}
+
+/**
+ * The payload BUDGET once pilot and fuel are accounted for — what the aircraft
+ * could carry, NOT what is still free after loading (subtract the measured load
+ * for that; `loadSummary` exposes it as `freePayloadKg`).
+ *
+ * `usefulLoadKg` is MTOW minus empty weight, so pilot, passengers and freight
+ * all come out of ONE budget (aircraft.ts). The pilot is booked at PAX_KG — the
+ * same constant `missionPayload` derives passenger weight from — deliberately
+ * rather than the sim's `pilotStationKg`: a stable budget that may be a few kg
+ * off beats one that swings with the loaded aircraft and vanishes without a sim.
+ *
+ * Never negative: a heavy aircraft with full tanks genuinely has no budget left,
+ * which is an operational state, not an error. Nothing is enforced on it.
+ */
+export function payloadBudgetKg(spec: AircraftSpec, fuelKg: number): number {
+  const useful = Number.isFinite(spec.usefulLoadKg) ? Math.max(0, spec.usefulLoadKg) : 0
+  const fuel = Number.isFinite(fuelKg) ? Math.max(0, fuelKg) : 0
+  return Math.max(0, round2(useful - PAX_KG - fuel))
+}
+
+export interface CommittedCargo {
+  mission: Mission
+  requiredKg: number
+}
+
+/**
+ * The missions this aircraft has armed, across ALL routes, each with what it
+ * weighs. `committedCargoKg` is the SUM of this list and never a second reduce:
+ * the committed-cargo rule already drifted once when three call sites each kept
+ * their own copy (R3, #33), and naming the missions is no reason to start a
+ * fourth.
+ *
+ * Sorted by destination then id. `armedMissions`' own order is arming order,
+ * which shifts as the player flies — not a stable basis for rendering.
+ */
+export function committedCargo(
+  accepted: Mission[],
+  armed: ArmedMission[],
+  aircraftId: string
+): CommittedCargo[] {
+  return armed
+    .filter((r) => r.aircraftId === aircraftId)
+    .map((r) => accepted.find((m) => m.id === r.missionId))
+    .filter((m): m is Mission => m != null)
+    .map((mission) => ({ mission, requiredKg: missionPayload(mission).totalKg }))
+    .sort(
+      (a, b) =>
+        a.mission.toIcao.localeCompare(b.mission.toIcao) ||
+        a.mission.id.localeCompare(b.mission.id)
+    )
+}
+
+/**
+ * What the named aircraft already has armed, summed across EVERY route it is
+ * committed to — not just the one a caller happens to be judging. Cargo
+ * already armed is physically in the cabin and can't be unloaded to make
+ * room, so this total is the anti-exploit at the heart of arming (R3, #33
+ * review): `armInto` (store.ts), `LoadPanel`, and `loadSummary` all gate
+ * against it, and they MUST agree — the rule already regressed once (R3)
+ * when an earlier version let a route's first candidate arm unconditionally,
+ * ignorant of cargo committed elsewhere. Shared here rather than copied three
+ * times, because three copies is exactly how they stop agreeing.
+ *
+ * This is the SUM of `committedCargo` and never computed independently.
+ */
+export function committedCargoKg(accepted: Mission[], armed: ArmedMission[], aircraftId: string): number {
+  return round2(
+    committedCargo(accepted, armed, aircraftId).reduce((sum, c) => sum + c.requiredKg, 0)
+  )
+}
+
+export interface RouteDemand {
+  toIcao: string
+  /** Σ missionPayload over accepted, not-yet-armed missions to this destination. */
+  requiredKg: number
+  missionCount: number
+  /**
+   * Whether the route's WHOLE demand fits the capacity budget:
+   * `committedKg + requiredKg <= payloadBudgetKg + PAYLOAD_TOLERANCE_KG`.
+   *
+   * Deliberately a per-route verdict, NOT a per-mission one, and NOT a
+   * prediction of arming. `planLoad` walks a route in priority order and arms
+   * each mission while the accumulating demand stays inside budget, so a route
+   * with two jobs where only the first fits will arm the first — `fits: false`
+   * means "this route's full demand does not fit", not "nothing arms here".
+   * It also measures against CAPACITY, where arming measures against the load
+   * actually aboard: a route that fits can still be refused at engine start if
+   * the player never loaded the cargo. Per-mission arming verdicts live in
+   * LoadPanel, which is the right place for them.
+   */
+  fits: boolean
+}
+
+export interface AircraftLoadSummary {
+  /** Measured load beyond the pilot, or null when unmeasurable. Never guessed. */
+  aboardKg: number | null
+  /** Armed for this aircraft on ALL routes — physically in the cabin. */
+  committedKg: number
+  /** The missions behind `committedKg`, so the UI can name them. */
+  committed: CommittedCargo[]
+  /** Accepted demand from this aircraft's field that is not yet armed to ANY
+   *  aircraft, per destination — a mission armed elsewhere is aboard another
+   *  aeroplane and can never arm here, so it is not pending demand either. */
+  routes: RouteDemand[]
+  pendingTotalKg: number
+  /** Whether the measured load exceeds the budget by more than the tolerance.
+   *  FALSE when `aboardKg` is null — an unmeasured load is not known to be
+   *  overweight, the same fail-open stance `payoutRatio` takes. */
+  aboardOverBudget: boolean
+  /** The BUDGET (what could be carried), not what is free. */
+  payloadBudgetKg: number
+  /** budget − aboardKg, clamped at 0; null when the load is unmeasured. */
+  freePayloadKg: number | null
+}
+
+/**
+ * Everything the Fleet card shows about one aircraft's load, in one pass, so
+ * the component holds no arithmetic.
+ *
+ * `accepted` and `armed` must both be ALL of the game's, not pre-filtered to
+ * this aircraft or this field: this function filters `routes` on
+ * `aircraft.locationIcao` and on this aircraft's OWN armed entries itself,
+ * and needs the full lists for two things a pre-filtered list would get
+ * wrong — resolving `committedKg` from armed entries on OTHER routes (this
+ * aircraft's cargo is aboard wherever it is headed), and excluding from
+ * `routes` any mission armed to ANOTHER aircraft (that cargo is aboard
+ * someone else's cabin and can never arm here either).
+ *
+ * Deliberately does NOT call `planLoad`. That answers what *arms* against a
+ * measured load; the Fleet card wants what is *required*, which holds with no
+ * sim at all. `missionPayload` is reused directly, so PAX weight stays derived
+ * in exactly one place.
+ */
+export function loadSummary(input: {
+  aircraft: OwnedAircraft
+  spec: AircraftSpec
+  accepted: Mission[]
+  armed: ArmedMission[]
+  sample: SimSample | null
+}): AircraftLoadSummary {
+  const { aircraft, spec, accepted, armed, sample } = input
+
+  const fuel = fuelWeightKg(spec, aircraft.fuelL, sample)
+  const budget = payloadBudgetKg(spec, fuel.kg)
+  const aboardKg = sample ? loadedKg(sample) : null
+
+  const committed = committedCargo(accepted, armed, aircraft.id)
+  const committedKg = committedCargoKg(accepted, armed, aircraft.id)
+
+  // An off-field aircraft's locationIcao is deliberately stale (types.ts), so
+  // "accepted departing from here" has no honest answer. The budget figures
+  // above are still true and are returned regardless.
+  //
+  // A mission armed to ANY aircraft — not just this one — is physically
+  // aboard another aeroplane and can never arm here, so it must not appear
+  // as pending demand either (review Finding 1): checking the full `armed`
+  // list, not just this aircraft's slice, is what keeps this aligned with
+  // the store's own arming gate (`armInto`, store.ts), which disqualifies a
+  // candidate armed to any aircraft.
+  const pending = aircraft.offField
+    ? []
+    : accepted.filter(
+        (m) => m.fromIcao === aircraft.locationIcao && !armed.some((r) => r.missionId === m.id)
+      )
+
+  const grouped = new Map<string, Mission[]>()
+  for (const m of pending) {
+    const group = grouped.get(m.toIcao)
+    if (group) group.push(m)
+    else grouped.set(m.toIcao, [m])
+  }
+
+  const routes: RouteDemand[] = [...grouped.entries()]
+    .map(([toIcao, ms]) => {
+      const requiredKg = round2(ms.reduce((s, m) => s + missionPayload(m).totalKg, 0))
+      return {
+        toIcao,
+        requiredKg,
+        missionCount: ms.length,
+        fits: committedKg + requiredKg <= budget + PAYLOAD_TOLERANCE_KG,
+      }
+    })
+    // Sorted so the card renders stably and the tests are deterministic.
+    .sort((a, b) => a.toIcao.localeCompare(b.toIcao))
+
+  const pendingTotalKg = round2(routes.reduce((s, r) => s + r.requiredKg, 0))
+
+  return {
+    aboardKg,
+    committedKg,
+    committed,
+    routes,
+    pendingTotalKg,
+    aboardOverBudget: aboardKg !== null && aboardKg > budget + PAYLOAD_TOLERANCE_KG,
+    payloadBudgetKg: budget,
+    freePayloadKg: aboardKg === null ? null : Math.max(0, round2(budget - aboardKg)),
+  }
+}
 
 export interface MissionPayload {
   paxKg: number
@@ -51,8 +279,6 @@ export function loadedKg(s: SimSample): number | null {
   if (s.totalKg < s.emptyKg || s.totalKg > MAX_PLAUSIBLE_TOTAL_KG) return null
   return Math.max(0, round2(s.totalKg - s.emptyKg - s.fuelKg - s.pilotStationKg))
 }
-
-const round2 = (n: number): number => Math.round(n * 100) / 100
 
 /**
  * Share of the reward a load earns: 1 for a full (or overweight, or

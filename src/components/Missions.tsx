@@ -30,6 +30,7 @@ function MissionCard({
   highlighted,
   cardRef,
   simAvailable,
+  armedTo,
 }: {
   m: Mission
   accepted: boolean
@@ -37,6 +38,7 @@ function MissionCard({
   highlighted: boolean
   cardRef: (el: HTMLDivElement | null) => void
   simAvailable: boolean
+  armedTo: string | null
 }) {
   const game = useGame((s) => s.game)!
   const accept = useGame((s) => s.acceptMission)
@@ -87,6 +89,7 @@ function MissionCard({
         <span className={`badge ${m.urgency.toLowerCase()}`}>{URGENCY_LABEL[m.urgency]}</span>
         <span className="badge type">{missionTypeLabel(m.type)}</span>
         {isTimeCritical(m) && <span className="badge emergency">⏱ Time-critical</span>}
+        {armedTo && <span className="badge type">⚖ Aboard {armedTo}</span>}
         <span className="pill" style={dl.warn ? { color: 'var(--red)', borderColor: 'rgba(224,90,90,0.4)' } : {}}>
           {dl.text}
         </span>
@@ -217,6 +220,15 @@ export function Missions() {
   )
   const accepted = [...game.acceptedMissions].sort((a, b) => a.expiresDay - b.expiresDay)
 
+  // Which aeroplane, if any, already has this mission aboard. A mission can be
+  // armed to at most one aircraft (store.ts's armInto skips anything already in
+  // armedMissions), so the first match is the only match.
+  const armedTo = (m: Mission): string | null => {
+    const entry = game.armedMissions.find((r) => r.missionId === m.id)
+    if (!entry) return null
+    return game.fleet.find((a) => a.id === entry.aircraftId)?.registration ?? null
+  }
+
   return (
     <div>
       <div className="mb">
@@ -237,6 +249,7 @@ export function Missions() {
               highlighted={highlightId === m.id}
               cardRef={registerCard(m.id)}
               simAvailable={simAvailable}
+              armedTo={armedTo(m)}
             />
           ))}
         </div>
@@ -270,6 +283,7 @@ export function Missions() {
               highlighted={highlightId === m.id}
               cardRef={registerCard(m.id)}
               simAvailable={simAvailable}
+              armedTo={armedTo(m)}
             />
           ))}
         </div>

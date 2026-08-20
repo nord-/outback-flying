@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { AIRCRAFT_SPECS, STARTER_OPTIONS, getSpec } from './aircraft'
-import { PAX_KG } from '../game/payload'
+import { PAX_KG, FUEL_KG_PER_L } from '../game/payload'
 
 describe('aircraft catalogue', () => {
   it('includes the issue-required Bonanza and Kodiak 100', () => {
@@ -59,13 +59,12 @@ describe('aircraft catalogue payload consistency (#33)', () => {
   // validates three things: the useful-load figure, the tank capacity, and the
   // decision to derive full-fuel payload rather than store it as a separate field.
   it('derives XCub full-fuel payload within 15 kg of published 360 kg', () => {
-    const AVGAS_DENSITY_KG_PER_L = 0.72 // Local to this test: no production constant found
     const spec = AIRCRAFT_SPECS.find((s) => s.id === 'xcub')
     expect(spec, 'xcub must exist in catalogue').toBeDefined()
     if (!spec) return // TypeScript guard
 
-    const fuelWeightKg = spec.fuelCapacityL * AVGAS_DENSITY_KG_PER_L
-    const fullFuelPayloadKg = spec.usefulLoadKg - fuelWeightKg
+    const fullFuelWeightKg = spec.fuelCapacityL * FUEL_KG_PER_L.AVGAS
+    const fullFuelPayloadKg = spec.usefulLoadKg - fullFuelWeightKg
     // The real tolerance is +/- 15 kg around the published 360 kg, not +/- 10:
     // the derived value sits at 356.2 kg (3.8 kg low already), so a +/- 10 kg
     // band centred on 360 left only 6.2 kg of downward headroom — not enough
