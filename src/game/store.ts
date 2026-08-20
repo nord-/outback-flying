@@ -30,7 +30,7 @@ import {
   refuelCost,
 } from './economy'
 import { landingWear } from './fields'
-import { planLoad, missionPayload, payoutRatio, UNDERLOAD_REP_PENALTY } from './payload'
+import { committedCargoKg, planLoad, missionPayload, payoutRatio, UNDERLOAD_REP_PENALTY } from './payload'
 
 const SAVE_VERSION = 12 // v7 = fuel tanks; v8 = always-on sim tracking (#20); v9 = per-aircraft armed missions (#22 review); v10 = time-critical missions (#11); v11 = Null Island scrub (#28) + configurable board size (#30); v12 = cargo weights (#33)
 const SAVE_KEY = 'outback-flying-save'
@@ -425,14 +425,11 @@ function armInto(g: GameState, aircraftId: string, icao: string, opts: ArmOption
 
   // R3 (#33 review): cargo this aircraft already has armed is physically in
   // the cabin and can't be unloaded to make room — it eats into the budget
-  // regardless of which route it's bound for. Summed here (not read off a
-  // stored total) so it always reflects the current armedMissions list.
-  const committedKg = g.armedMissions
-    .filter((r) => r.aircraftId === aircraftId)
-    .reduce((sum, r) => {
-      const armed = g.acceptedMissions.find((m) => m.id === r.missionId)
-      return armed ? sum + missionPayload(armed).totalKg : sum
-    }, 0)
+  // regardless of which route it's bound for. `committedCargoKg` (payload.ts)
+  // is shared with `LoadPanel` and `loadSummary` so the three totals can't
+  // quietly drift apart again; computed fresh here (not read off a stored
+  // total) so it always reflects the current armedMissions list.
+  const committedKg = committedCargoKg(g.acceptedMissions, g.armedMissions, aircraftId)
 
   // Seats and duplicates first — those are properties of the mission and the
   // aeroplane. What is left competes for the kilograms actually aboard.

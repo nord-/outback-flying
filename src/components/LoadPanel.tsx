@@ -1,6 +1,6 @@
 import { useGame } from '../game/store'
 import { getAirport } from '../data/airports'
-import { loadedKg, missionPayload, planLoad, payoutRatio } from '../game/payload'
+import { committedCargoKg, loadedKg, missionPayload, planLoad, payoutRatio } from '../game/payload'
 import { useSessionState } from '../sim/useSimSession'
 import type { Mission } from '../game/types'
 
@@ -36,11 +36,10 @@ export function LoadPanel() {
   const armedIds = new Set(armedForAc.map((r) => r.missionId))
   // What this aircraft already has armed is physically aboard on EVERY route,
   // not just the ones departing from here (R3, #33 review) — the same total
-  // armInto computes, so the panel predicts exactly the gate it feeds.
-  const committedKg = armedForAc.reduce((sum, r) => {
-    const m = game.acceptedMissions.find((mm) => mm.id === r.missionId)
-    return m ? sum + missionPayload(m).totalKg : sum
-  }, 0)
+  // armInto and loadSummary compute, shared as `committedCargoKg` (payload.ts)
+  // so the three totals can't quietly drift apart again, and the panel
+  // predicts exactly the gate it feeds.
+  const committedKg = committedCargoKg(game.acceptedMissions, game.armedMissions, ac.id)
   const pending = here.filter((m) => !armedIds.has(m.id))
   const plan = planLoad(pending, aboard, committedKg)
   const underway = here.filter((m) => armedIds.has(m.id))
